@@ -1,19 +1,19 @@
 # Runtime dependencies — pinned for reproducible builds and supply-chain security
-Flask==3.1.0
-Werkzeug==3.1.3
+Flask==3.1.3
+Werkzeug==3.1.9
 gunicorn==23.0.0
-PyYAML==6.0.2
+PyYAML==6.0.4
 
 # Security — rate limiting (in-memory default; Redis URL via env for production)
 Flask-Limiter==3.8.0
 
 # Observability — Prometheus metrics exposition
-prometheus-client==0.21.1
+prometheus-client==0.26.0
 
 # Testing & quality
 pytest==8.3.4
 pytest-cov==6.0.0
 
 # Security scanning (used locally and in CI)
-bandit==1.8.2
-ruff==0.8.4
+bandit==1.9.4
+ruff==0.17.6
