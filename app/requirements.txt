@@ -5,7 +5,7 @@ gunicorn==23.0.0
 PyYAML==6.0.2
 
 # Security — rate limiting (in-memory default; Redis URL via env for production)
-Flask-Limiter==3.8.0
+Flask-Limiter==4.1.1
 
 # Observability — Prometheus metrics exposition
 prometheus-client==0.21.1
