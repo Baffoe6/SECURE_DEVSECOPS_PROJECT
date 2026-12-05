@@ -1,0 +1,11 @@
+# Code owners — require security team review for sensitive paths
+* @your-org/devsecops-team
+
+/app/ @your-org/application-team
+/.github/workflows/ @your-org/devsecops-team @your-org/platform-team
+/k8s/ @your-org/platform-team @your-org/devsecops-team
+/helm/ @your-org/platform-team @your-org/devsecops-team
+/policies/ @your-org/devsecops-team
+/docs/security-architecture.md @your-org/devsecops-team
+/docs/threat-model.md @your-org/devsecops-team
+/SECURITY.md @your-org/security-team

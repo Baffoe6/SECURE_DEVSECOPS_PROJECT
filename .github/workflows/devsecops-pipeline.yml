@@ -1,0 +1,338 @@
+# =============================================================================
+# Secure DevSecOps Pipeline — MAXIMIZED Enterprise Workflow
+# =============================================================================
+
+name: Secure DevSecOps Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  id-token: write
+  packages: write
+  pull-requests: write
+  attestations: write
+
+env:
+  PYTHON_VERSION: "3.12"
+  IMAGE_NAME: secure-devsecops-pipeline
+  REGISTRY: ghcr.io
+  REPORTS_DIR: reports
+
+jobs:
+  static-analysis:
+    name: Static Analysis & Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt
+          pip install pip-audit
+
+      - name: Ruff Lint
+        run: python -m ruff check app/ tests/
+
+      - name: Run Unit Tests with Coverage
+        run: |
+          pytest tests/ -v --tb=short --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+
+      - name: Upload Coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.run_number }}
+          path: coverage.xml
+          retention-days: 14
+
+      - name: Run Bandit Scan (SAST)
+        run: |
+          mkdir -p ${{ env.REPORTS_DIR }}
+          bandit -r app/ -f json -o ${{ env.REPORTS_DIR }}/bandit-report.json || true
+          bandit -r app/ -f sarif -o ${{ env.REPORTS_DIR }}/bandit.sarif || true
+          bandit -r app/ -f txt -o ${{ env.REPORTS_DIR }}/bandit-report.txt || true
+          bandit -r app/ -ll
+
+      - name: Upload Bandit SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: reports/bandit.sarif
+          category: bandit
+
+      - name: Run pip-audit Scan (SCA)
+        run: |
+          mkdir -p ${{ env.REPORTS_DIR }}
+          pip-audit -r app/requirements.txt --format json --output ${{ env.REPORTS_DIR }}/dependency-report.json || true
+          pip-audit -r app/requirements.txt --desc
+
+      - name: Run Gitleaks Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+      - name: Hadolint Dockerfile Lint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          format: sarif
+          output-file: ${{ env.REPORTS_DIR }}/hadolint.sarif
+          failure-threshold: warning
+
+      - name: Upload Hadolint SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: reports/hadolint.sarif
+          category: hadolint
+
+      - name: Conftest Policy Tests
+        uses: instrumenta/conftest-action@v0.1.0
+        with:
+          files: k8s/deployment.yaml
+          policy: policies/kubernetes
+          output: json
+        continue-on-error: true
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      - name: Checkov — Kubernetes IaC Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: k8s/
+          framework: kubernetes
+          output_format: sarif
+          output_file_path: ${{ env.REPORTS_DIR }}/checkov-k8s.sarif
+          soft_fail: true
+
+      - name: Checkov — Helm IaC Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: helm/secure-devsecops-pipeline
+          framework: helm
+          output_format: sarif
+          output_file_path: ${{ env.REPORTS_DIR }}/checkov-helm.sarif
+          soft_fail: true
+
+      - name: Upload Checkov SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: reports/checkov-k8s.sarif
+          category: checkov-k8s
+
+      - name: Upload Static Analysis Reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: static-analysis-reports-${{ github.run_number }}
+          path: |
+            reports/bandit-report.json
+            reports/bandit-report.txt
+            reports/dependency-report.json
+            reports/checkov-k8s.sarif
+            reports/checkov-helm.sarif
+            coverage.xml
+          retention-days: 30
+
+  build-supply-chain:
+    name: Build, SBOM & Supply Chain
+    runs-on: ubuntu-latest
+    needs: static-analysis
+    outputs:
+      image-tag: ${{ github.sha }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.REGISTRY }}/${{ github.repository }}
+            ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build Docker Image
+        run: |
+          mkdir -p ${{ env.REPORTS_DIR }}
+          docker build -t ${{ env.IMAGE_NAME }}:${{ github.sha }} .
+          docker tag ${{ env.IMAGE_NAME }}:${{ github.sha }} ${{ env.IMAGE_NAME }}:latest
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            docker tag ${{ env.IMAGE_NAME }}:${{ github.sha }} ${{ env.REGISTRY }}/${{ github.repository }}:${{ github.sha }}
+            docker tag ${{ env.IMAGE_NAME }}:latest ${{ env.REGISTRY }}/${{ github.repository }}:latest
+          fi
+
+      - name: Push to GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker push ${{ env.REGISTRY }}/${{ github.repository }}:${{ github.sha }}
+          docker push ${{ env.REGISTRY }}/${{ github.repository }}:latest
+
+      - name: Run Trivy Image Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:latest
+          format: sarif
+          output: ${{ env.REPORTS_DIR }}/trivy.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Trivy JSON Report
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:latest
+          format: json
+          output: ${{ env.REPORTS_DIR }}/trivy-report.json
+          severity: CRITICAL,HIGH,MEDIUM
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: reports/trivy.sarif
+          category: trivy
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          artifact-name: sbom.spdx.json
+          output-file: ${{ env.REPORTS_DIR }}/sbom.spdx.json
+          format: spdx-json
+          image: ${{ env.IMAGE_NAME }}:latest
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          artifact-name: sbom.cyclonedx.json
+          output-file: ${{ env.REPORTS_DIR }}/sbom.cyclonedx.json
+          format: cyclonedx-json
+          image: ${{ env.IMAGE_NAME }}:latest
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Sign Container Image
+        run: cosign sign --yes ${{ env.IMAGE_NAME }}:latest
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+
+      - name: Upload Supply Chain Reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supply-chain-reports-${{ github.run_number }}
+          path: |
+            reports/trivy-report.json
+            reports/trivy.sarif
+            reports/sbom.spdx.json
+            reports/sbom.cyclonedx.json
+          retention-days: 90
+
+  dast:
+    name: OWASP ZAP DAST Scan
+    runs-on: ubuntu-latest
+    needs: build-supply-chain
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image for DAST
+        run: docker build -t ${{ env.IMAGE_NAME }}:latest .
+
+      - name: Start Application Container
+        run: |
+          docker run -d \
+            --name dast-target \
+            -p 5000:5000 \
+            -e ALLOWED_HOSTS="localhost,127.0.0.1,dast-target" \
+            -e SECRET_KEY="dast-scan-only-not-production" \
+            ${{ env.IMAGE_NAME }}:latest
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:5000/ready && break
+            sleep 2
+          done
+
+      - name: OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: http://localhost:5000
+          cmd_options: "-a -j -m 3"
+          rules_file_name: .zap/rules.tsv
+          allow_issue_writing: false
+
+      - name: Collect ZAP Report
+        if: always()
+        run: |
+          mkdir -p ${{ env.REPORTS_DIR }}
+          cp report_json.json ${{ env.REPORTS_DIR }}/zap-report.json 2>/dev/null || true
+          cp report_html.html ${{ env.REPORTS_DIR }}/zap-report.html 2>/dev/null || true
+
+      - name: Stop Application Container
+        if: always()
+        run: docker rm -f dast-target || true
+
+      - name: Upload DAST Reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dast-reports-${{ github.run_number }}
+          path: reports/
+          retention-days: 30
+
+  pipeline-summary:
+    name: Pipeline Summary
+    runs-on: ubuntu-latest
+    needs: [static-analysis, build-supply-chain, dast]
+    if: always()
+    steps:
+      - name: Generate Job Summary
+        run: |
+          echo "## Maximized DevSecOps Pipeline Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Static Analysis | ${{ needs.static-analysis.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build & Supply Chain | ${{ needs.build-supply-chain.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| DAST | ${{ needs.dast.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Security Artifacts" >> $GITHUB_STEP_SUMMARY
+          echo "SARIF reports uploaded to **GitHub Security → Code scanning**" >> $GITHUB_STEP_SUMMARY
+          echo "- Bandit SAST · Hadolint · Checkov · Trivy" >> $GITHUB_STEP_SUMMARY
+          echo "- SBOM: SPDX + CycloneDX · Cosign signed · GHCR published (main)" >> $GITHUB_STEP_SUMMARY

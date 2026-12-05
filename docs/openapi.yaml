@@ -1,0 +1,133 @@
+openapi: 3.0.3
+info:
+  title: Secure DevSecOps Pipeline API
+  description: |
+    Production reference API demonstrating secure coding, input validation,
+    health probes, and Prometheus metrics exposition.
+  version: 1.0.0
+  contact:
+    name: DevSecOps Team
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:5000
+    description: Local development
+  - url: https://devsecops.example.com
+    description: Production
+paths:
+  /:
+    get:
+      summary: Application status
+      operationId: getHome
+      tags: [Core]
+      responses:
+        "200":
+          description: Application is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application:
+                    type: string
+                  status:
+                    type: string
+                    example: running
+  /health:
+    get:
+      summary: Liveness probe
+      operationId: getHealth
+      tags: [Probes]
+      responses:
+        "200":
+          description: Application is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: healthy
+  /ready:
+    get:
+      summary: Readiness probe
+      operationId: getReady
+      tags: [Probes]
+      responses:
+        "200":
+          description: Application is ready to receive traffic
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ready
+  /version:
+    get:
+      summary: Application version
+      operationId: getVersion
+      tags: [Core]
+      responses:
+        "200":
+          description: Semantic version string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+                    example: 1.0.0
+  /validate:
+    get:
+      summary: Validate email input
+      operationId: validateEmail
+      tags: [Validation]
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            format: email
+      responses:
+        "200":
+          description: Valid email
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email:
+                    type: string
+                  valid:
+                    type: boolean
+        "400":
+          description: Invalid or missing email
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: getMetrics
+      tags: [Observability]
+      responses:
+        "200":
+          description: Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+  /openapi.json:
+    get:
+      summary: OpenAPI specification
+      operationId: getOpenApi
+      tags: [Documentation]
+      responses:
+        "200":
+          description: OpenAPI 3.0 JSON document
+          content:
+            application/json:
+              schema:
+                type: object

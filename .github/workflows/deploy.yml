@@ -1,0 +1,72 @@
+name: Deploy to Kubernetes
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Container image tag
+        required: true
+        default: latest
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  HELM_RELEASE: secure-devsecops-pipeline
+  HELM_NAMESPACE: secure-devsecops
+
+jobs:
+  deploy:
+    name: Deploy (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        run: |
+          echo "Configure kubeconfig for ${{ inputs.environment }}"
+          # Replace with your cluster auth (EKS, GKE, AKS, etc.)
+          # aws eks update-kubeconfig --name devsecops-cluster
+          kubectl cluster-info || echo "Configure cluster credentials via secrets"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Helm Lint
+        run: helm lint helm/secure-devsecops-pipeline
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install ${{ env.HELM_RELEASE }} \
+            helm/secure-devsecops-pipeline \
+            --namespace ${{ env.HELM_NAMESPACE }} \
+            --create-namespace \
+            --set image.repository=${{ env.REGISTRY }}/${{ github.repository }} \
+            --set image.tag=${{ inputs.image_tag }} \
+            --set config.appVersion=${{ inputs.image_tag }} \
+            --wait --timeout 5m
+
+      - name: Verify Deployment
+        run: |
+          kubectl rollout status deployment/${{ env.HELM_RELEASE }} \
+            -n ${{ env.HELM_NAMESPACE }} --timeout=300s
+          kubectl get pods -n ${{ env.HELM_NAMESPACE }}
+
+      - name: Smoke Test
+        run: |
+          kubectl port-forward svc/${{ env.HELM_RELEASE }} 8080:80 \
+            -n ${{ env.HELM_NAMESPACE }} &
+          sleep 5
+          curl -sf http://localhost:8080/health
+          curl -sf http://localhost:8080/ready

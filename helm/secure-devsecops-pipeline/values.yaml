@@ -1,0 +1,101 @@
+# Default values for secure-devsecops-pipeline Helm chart
+
+replicaCount: 2
+
+image:
+  repository: secure-devsecops-pipeline
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: false
+  automount: false
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "5000"
+  prometheus.io/path: "/metrics"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 1001
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 5000
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+  hosts:
+    - host: devsecops.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: secure-devsecops-tls
+      hosts:
+        - devsecops.example.com
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+networkPolicy:
+  enabled: true
+  ingressNamespaces:
+    - ingress-nginx
+    - monitoring
+
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  labels:
+    release: kube-prometheus-stack
+
+config:
+  appName: "Secure DevSecOps Pipeline"
+  appVersion: "1.0.0"
+  flaskDebug: "false"
+  allowedHosts: "localhost,127.0.0.1,secure-devsecops-pipeline"
+
+secrets:
+  # Override via --set secrets.secretKey=... or external secrets operator
+  secretKey: "REPLACE-WITH-STRONG-SECRET-FROM-SECRETS-MANAGER"
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

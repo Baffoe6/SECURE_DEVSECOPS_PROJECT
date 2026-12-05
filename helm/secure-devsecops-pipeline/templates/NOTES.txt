@@ -1,0 +1,22 @@
+Secure DevSecOps Pipeline has been deployed.
+
+Release: {{ .Release.Name }}
+Namespace: {{ .Release.Namespace }}
+
+1. Verify pods are running:
+   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+2. Port-forward to test locally:
+   kubectl port-forward svc/{{ include "secure-devsecops-pipeline.fullname" . }} 8080:{{ .Values.service.port }}
+
+3. Health check:
+   curl http://localhost:8080/health
+
+4. Prometheus metrics:
+   curl http://localhost:8080/metrics
+
+{{- if .Values.ingress.enabled }}
+
+5. Ingress URL:
+   https://{{ (index .Values.ingress.hosts 0).host }}
+{{- end }}
